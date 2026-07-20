@@ -62,12 +62,6 @@ uv sync
 
 该命令会创建 `.venv` 虚拟环境，并安装运行网页工作台所需的全部依赖。首次运行可能需要几分钟。
 
-如果你还要运行自动测试，安装开发依赖：
-
-```zsh
-uv sync --extra dev
-```
-
 ### 4. 安装 PDFMathTranslate 命令行工具
 
 本工作台依赖 `pdf2zh`，请执行：
@@ -183,14 +177,3 @@ lsof -nP -iTCP:8765 -sTCP:LISTEN
 ### 想移除 API Key
 
 在“API 配置”中选中对应配置，点击“删除配置”。这会删除该配置的 Keychain 密钥与非敏感元数据。
-
-## 开发与验证
-
-运行完整测试：
-
-```zsh
-uv sync --extra dev
-uv run pytest -q
-```
-
-当前测试覆盖配置与钥匙串封装、任务历史与进度、`pdf2zh` 命令安全、失败重试、模型目录、网页 API 和启动器。

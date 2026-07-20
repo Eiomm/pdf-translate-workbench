@@ -1,0 +1,10 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Runtime-only application data
+uploads/
+outputs/
+history.sqlite3

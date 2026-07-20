@@ -13,6 +13,23 @@ class SettingsStore:
     def read_api_key(self):
         return self.backend.get_password(SERVICE, ACCOUNT)
 
+    def save_profile_api_key(self, profile_id, api_key):
+        self.backend.set_password(SERVICE, self.profile_account(profile_id), api_key.strip())
+
+    def read_profile_api_key(self, profile_id):
+        return self.backend.get_password(SERVICE, self.profile_account(profile_id))
+
+    def delete_profile_api_key(self, profile_id):
+        try:
+            self.backend.delete_password(SERVICE, self.profile_account(profile_id))
+        except Exception as error:
+            if error.__class__.__name__ != "PasswordDeleteError":
+                raise
+
+    @staticmethod
+    def profile_account(profile_id):
+        return f"{ACCOUNT}:{profile_id}"
+
     def delete_api_key(self):
         try:
             self.backend.delete_password(SERVICE, ACCOUNT)

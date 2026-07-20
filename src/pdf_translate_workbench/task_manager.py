@@ -36,11 +36,12 @@ class Pdf2zhRunner:
 
 
 class TaskManager:
-    def __init__(self, history: HistoryStore, settings: Any, runner: Any, clock=time.monotonic):
+    def __init__(self, history: HistoryStore, settings: Any, runner: Any, clock=time.monotonic, profiles=None):
         self.history = history
         self.settings = settings
         self.runner = runner
         self.clock = clock
+        self.profiles = profiles
         self._jobs: dict[str, asyncio.Task[None]] = {}
 
     @classmethod
@@ -73,7 +74,10 @@ class TaskManager:
         output_dir: str | None = None,
         prompt: str | None = None,
     ) -> dict:
-        if not self.settings.read_api_key():
+        profile = self.profiles.active() if self.profiles else None
+        if self.profiles and profile is None:
+            raise ValueError("请先创建并激活一个 API 配置。")
+        if not self.profiles and not self.settings.read_api_key():
             raise ValueError("请先在设置中保存 SiliconFlow API Key。")
         source = Path(source_path)
         task = self.history.create_task(
@@ -83,6 +87,8 @@ class TaskManager:
             str(source),
             output_dir or str(source.parent),
             {"pages": pages, "model": model, "threads": threads, "prompt": prompt or ""},
+            profile_id=profile["id"] if profile else None,
+            profile_name=profile["name"] if profile else None,
         )
         self._schedule(task["id"])
         return task
@@ -126,7 +132,12 @@ class TaskManager:
             task = self.history.get_task(task_id)
             if task is None:
                 return
-            result = await self.runner.run(task, self.settings.read_api_key(), self._set_progress(task_id))
+            api_key = (
+                self.profiles.read_api_key(task["profile_id"])
+                if self.profiles and task.get("profile_id")
+                else self.settings.read_api_key()
+            )
+            result = await self.runner.run(task, api_key, self._set_progress(task_id))
             mono_path, dual_path = self._paths_from_result(result)
             self.history.complete_task(task_id, mono_path, dual_path, self.clock() - started)
         except asyncio.CancelledError:

@@ -1,53 +1,30 @@
 const $ = (selector) => document.querySelector(selector);
-const dialog = $("#settings-dialog");
-const message = $("#submit-message");
+let activeProfile = null;
+let selectedProfile = null;
 let hasActiveTasks = false;
+const feedback = (selector, text, kind = "") => { const node = $(selector); node.textContent = text; node.className = `feedback ${kind}`; };
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"})[c]);
 
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
-}
+function showView(name) { document.querySelectorAll(".view").forEach((view) => view.classList.toggle("hidden", view.id !== `${name}-view`)); document.querySelectorAll(".nav").forEach((item) => item.classList.toggle("active", item.dataset.view === name)); if (name === "history") loadTasks(); if (name === "models") loadModels(); if (name === "profiles") loadProfiles(); }
+document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
 
-async function loadSettings() {
-  const settings = await fetch("/api/settings").then((response) => response.json());
-  $("#key-state").textContent = settings.has_api_key ? "已保存 API Key。" : "尚未保存 API Key。";
-  if (settings.has_api_key) await loadModels();
-  return settings;
-}
+async function loadProfiles() { const data = await fetch("/api/profiles").then((r) => r.json()); activeProfile = data.profiles.find((item) => item.id === data.active_profile_id) || null; $("#profile-count").textContent = `${data.profiles.length} 个`; $("#profile-list").innerHTML = data.profiles.length ? data.profiles.map((profile) => `<button class="profile-item ${profile.id === selectedProfile?.id ? "active" : ""}" data-profile="${profile.id}"><strong>${escapeHtml(profile.name)} ${profile.is_active ? "<span class=\"tag\">当前</span>" : ""}</strong><small>${escapeHtml(profile.key_hint)} · ${escapeHtml(profile.connection_status)}</small></button>`).join("") : "<p class=\"empty-state\">还没有 API 配置。</p>"; renderActiveProfile(); if (!selectedProfile && activeProfile) selectProfile(activeProfile); return data; }
+function renderActiveProfile() { const summary = $("#active-profile"); const service = $("#service-summary"); const submit = $("#translate-form button[type=submit]"); if (!activeProfile) { summary.innerHTML = "<strong>尚未配置服务</strong><small>前往 API 配置开始使用</small>"; service.innerHTML = "请在“API 配置”中创建并激活一个 SiliconFlow 配置。"; submit.disabled = true; return; } summary.innerHTML = `<strong>${escapeHtml(activeProfile.name)}</strong><small>${escapeHtml(activeProfile.key_hint)} · ${escapeHtml(activeProfile.connection_status)}</small>`; service.innerHTML = `<div class=\"service-row\"><strong>${escapeHtml(activeProfile.name)}</strong><small><span class=\"tag\">${escapeHtml(activeProfile.connection_status)}</span>　${activeProfile.last_checked_at ? "已完成连接测试" : "尚未测试"}</small></div><div class=\"service-row\"><strong>模型目录</strong><small>${activeProfile.model_count ?? "—"} 个模型 · 可输入或刷新</small></div>`; submit.disabled = false; }
+function selectProfile(profile) { selectedProfile = profile; $("#profile-id").value = profile.id; $("#profile-name").value = profile.name; $("#profile-api-key").value = ""; $("#profile-key-hint").textContent = `已保存：${profile.key_hint}（输入新 Key 可替换）`; $("#profile-connection").textContent = profile.connection_status; $("#profile-editor-title").textContent = `编辑：${profile.name}`; $("#delete-profile").disabled = false; $("#activate-profile").disabled = profile.is_active; loadProfiles(); }
+function newProfile() { selectedProfile = null; $("#profile-form").reset(); $("#profile-id").value = ""; $("#profile-editor-title").textContent = "新建 API 配置"; $("#profile-key-hint").textContent = "新建配置时需要填写 API Key。"; $("#profile-connection").textContent = "未检查"; $("#delete-profile").disabled = true; $("#activate-profile").disabled = true; feedback("#profile-feedback", ""); loadProfiles(); }
+$("#profile-list").addEventListener("click", (event) => { const id = event.target.closest("[data-profile]")?.dataset.profile; if (!id) return; loadProfiles().then((data) => selectProfile(data.profiles.find((profile) => profile.id === id))); });
+$("#new-profile").addEventListener("click", newProfile);
+$("#profile-form").addEventListener("submit", async (event) => { event.preventDefault(); const id = $("#profile-id").value; const key = $("#profile-api-key").value; const payload = {name: $("#profile-name").value}; if (!id || key) payload.api_key = key; const response = await fetch(id ? `/api/profiles/${id}` : "/api/profiles", {method: id ? "PUT" : "POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)}); const data = await response.json().catch(() => ({})); if (!response.ok) return feedback("#profile-feedback", data.detail || "保存失败", "error"); feedback("#profile-feedback", "配置已保存。", "success"); selectedProfile = data; selectProfile(data); });
+$("#activate-profile").addEventListener("click", async () => { if (!selectedProfile) return; await fetch(`/api/profiles/${selectedProfile.id}/activate`, {method:"POST"}); await loadProfiles(); feedback("#profile-feedback", "已设为当前配置。", "success"); });
+$("#delete-profile").addEventListener("click", async () => { if (!selectedProfile || !confirm(`删除“${selectedProfile.name}”及其钥匙串密钥？`)) return; await fetch(`/api/profiles/${selectedProfile.id}`, {method:"DELETE"}); newProfile(); feedback("#profile-feedback", "配置已删除。", "success"); });
+$("#test-profile").addEventListener("click", async () => { if (!selectedProfile) return feedback("#profile-feedback", "请先保存配置。", "error"); feedback("#profile-feedback", "正在测试连接…"); const response = await fetch(`/api/profiles/${selectedProfile.id}/test`, {method:"POST"}); const data = await response.json().catch(() => ({})); if (!response.ok) return feedback("#profile-feedback", data.detail || "连接失败", "error"); feedback("#profile-feedback", `连接成功，发现 ${data.models.length} 个模型。`, "success"); await loadProfiles(); loadModels(); });
 
-async function loadModels() {
-  const response = await fetch("/api/models");
-  if (!response.ok) return;
-  const { models } = await response.json();
-  const select = $("#model-select");
-  const selected = select.value;
-  select.replaceChildren(...models.map((model) => new Option(model, model, false, model === selected)));
-}
+async function loadModels(force = false) { if (!activeProfile) return; const url = `/api/profiles/${activeProfile.id}/models${force ? "/refresh" : ""}`; const response = await fetch(url, {method: force ? "POST" : "GET"}); const data = await response.json().catch(() => ({})); if (!response.ok) { $("#model-state").textContent = data.detail || "无法获取模型目录。"; return; } $("#model-suggestions").replaceChildren(...data.models.map((id) => new Option(id))); $("#model-chip-list").innerHTML = data.models.map((id) => `<span class="chip">${escapeHtml(id)}</span>`).join(""); $("#model-state").textContent = `已加载 ${data.models.length} 个候选模型；也可手动输入。`; $("#models-page-status").textContent = `当前配置：${activeProfile.name} · ${data.models.length} 个模型`; }
+$("#refresh-models").addEventListener("click", () => loadModels(true));
 
-function taskCard(task) {
-  const results = [task.mono_path, task.dual_path].filter(Boolean).map((path) => `<small>${escapeHtml(path)}</small>`).join("<br>");
-  const action = task.status === "failed" ? `<button data-retry="${task.id}">重试</button>` : "";
-  const open = task.status === "completed" ? `<button data-open="${task.id}">打开结果目录</button>` : "";
-  const active = ["queued", "running"].includes(task.status);
-  const progress = task.progress === null ? "<progress aria-label=\"翻译中\"></progress>" : `<progress value="${Number(task.progress || 0)}" max="100">${Number(task.progress || 0)}%</progress>`;
-  const progressBlock = active ? `<div class="progress-wrap">${progress}<small>${escapeHtml(task.progress_message)}</small></div>` : "";
-  return `<article class="task"><div><strong>${escapeHtml(task.filename)}</strong><br><small>${escapeHtml(task.source_lang)} → ${escapeHtml(task.target_lang)} · ${escapeHtml(task.status)}</small>${task.error_summary ? `<br><small>${escapeHtml(task.error_summary)}</small>` : ""}<br>${results}</div>${progressBlock}<div>${action}${open}<button data-delete="${task.id}">删除</button></div></article>`;
-}
-
-async function loadTasks() {
-  const tasks = await fetch("/api/tasks").then((response) => response.json());
-  hasActiveTasks = tasks.some((task) => ["queued", "running"].includes(task.status));
-  $("#task-list").innerHTML = tasks.length ? tasks.map(taskCard).join("") : "<p>还没有翻译任务。</p>";
-  return tasks;
-}
-
+function taskCard(task) { const actions = `${task.status === "failed" ? `<button class="secondary" data-retry="${task.id}">重试</button>` : ""}${task.status === "completed" ? `<button class="secondary" data-open="${task.id}">打开目录</button>` : ""}<button class="danger" data-delete="${task.id}">删除</button>`; const progress = task.status === "queued" || task.status === "running" ? `<div class="progress-wrap"><progress ${task.progress === null ? "" : `value=\"${Number(task.progress || 0)}\" max=\"100\"`}></progress><small>${escapeHtml(task.progress_message)}</small></div>` : ""; return `<article class="card task"><div><strong>${escapeHtml(task.filename)}</strong><small>${escapeHtml(task.source_lang)} → ${escapeHtml(task.target_lang)} · ${escapeHtml(task.profile_name || "默认配置")}</small>${task.error_summary ? `<small>${escapeHtml(task.error_summary)}</small>` : ""}</div>${progress}<div class="task-actions">${actions}</div></article>`; }
+async function loadTasks() { const tasks = await fetch("/api/tasks").then((r) => r.json()); hasActiveTasks = tasks.some((task) => ["queued","running"].includes(task.status)); $("#task-list").innerHTML = tasks.length ? tasks.map(taskCard).join("") : "<p class=\"empty-state\">还没有翻译任务。</p>"; const active = tasks.find((task) => ["queued","running"].includes(task.status)); $("#recent-task").innerHTML = active ? taskCard(active) : "暂无进行中的翻译任务。"; }
+$("#task-list").addEventListener("click", async (event) => { const target = event.target; if (target.dataset.retry) await fetch(`/api/tasks/${target.dataset.retry}/retry`, {method:"POST"}); if (target.dataset.open) await fetch(`/api/tasks/${target.dataset.open}/open`, {method:"POST"}); if (target.dataset.delete) await fetch(`/api/tasks/${target.dataset.delete}`, {method:"DELETE"}); loadTasks(); });
 $("#file-input").addEventListener("change", (event) => { $("#file-name").textContent = event.target.files[0]?.name || "拖入 PDF，或点击选择文件"; });
-document.querySelectorAll(".nav").forEach((button) => button.addEventListener("click", () => { document.querySelectorAll(".nav").forEach((nav) => nav.classList.toggle("active", nav === button)); $("#translate-view").classList.toggle("hidden", button.dataset.view !== "translate"); $("#history-view").classList.toggle("hidden", button.dataset.view !== "history"); loadTasks(); }));
-$("#show-settings").addEventListener("click", async () => { await loadSettings(); dialog.showModal(); });
-$("#close-settings").addEventListener("click", () => dialog.close());
-$("#settings-form").addEventListener("submit", async (event) => { event.preventDefault(); const response = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_key: $("#api-key").value }) }); if (response.ok) { $("#api-key").value = ""; await loadSettings(); dialog.close(); } });
-$("#remove-key").addEventListener("click", async () => { await fetch("/api/settings", { method: "DELETE" }); await loadSettings(); });
-$("#translate-form").addEventListener("submit", async (event) => { event.preventDefault(); message.textContent = "正在创建任务…"; const response = await fetch("/api/tasks", { method: "POST", body: new FormData(event.target) }); message.textContent = response.ok ? "任务已创建。" : (await response.json()).detail; if (response.ok) { event.target.reset(); $("#file-name").textContent = "拖入 PDF，或点击选择文件"; loadTasks(); } });
-$("#task-list").addEventListener("click", async (event) => { const retry = event.target.dataset.retry; const remove = event.target.dataset.delete; const open = event.target.dataset.open; if (retry) await fetch(`/api/tasks/${retry}/retry`, { method: "POST" }); if (open) await fetch(`/api/tasks/${open}/open`, { method: "POST" }); if (remove) await fetch(`/api/tasks/${remove}`, { method: "DELETE" }); loadTasks(); });
-setInterval(() => { if (hasActiveTasks) loadTasks(); }, 2500);
-loadSettings();
-loadTasks();
+$("#translate-form").addEventListener("submit", async (event) => { event.preventDefault(); feedback("#submit-message", "正在创建任务…"); const response = await fetch("/api/tasks", {method:"POST",body:new FormData(event.target)}); const data = await response.json().catch(() => ({})); if (!response.ok) return feedback("#submit-message", data.detail || "创建任务失败", "error"); feedback("#submit-message", "任务已创建。", "success"); event.target.reset(); $("#file-name").textContent = "拖入 PDF，或点击选择文件"; loadTasks(); });
+setInterval(() => { if (hasActiveTasks) loadTasks(); }, 2500); loadProfiles().then(loadModels); loadTasks();

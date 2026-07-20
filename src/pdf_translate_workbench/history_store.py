@@ -30,6 +30,10 @@ class HistoryStore:
                 connection.execute(
                     "ALTER TABLE tasks ADD COLUMN progress_message TEXT NOT NULL DEFAULT '等待开始'"
                 )
+            if "profile_id" not in columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN profile_id TEXT")
+            if "profile_name" not in columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN profile_name TEXT")
             if columns.get("progress") and columns["progress"][3]:
                 self._rebuild_for_nullable_progress(connection)
 
@@ -54,7 +58,9 @@ class HistoryStore:
                 dual_path TEXT,
                 error_summary TEXT,
                 progress INTEGER DEFAULT 0,
-                progress_message TEXT NOT NULL DEFAULT '等待开始'
+                progress_message TEXT NOT NULL DEFAULT '等待开始',
+                profile_id TEXT,
+                profile_name TEXT
             )
             """
         )
@@ -67,7 +73,7 @@ class HistoryStore:
                 "id", "filename", "source_lang", "target_lang", "source_path", "output_dir",
                 "options_json", "status", "created_at", "started_at", "completed_at",
                 "duration_seconds", "mono_path", "dual_path", "error_summary", "progress",
-                "progress_message",
+                "progress_message", "profile_id", "profile_name",
             )
         )
         connection.execute(
@@ -83,6 +89,8 @@ class HistoryStore:
         source_path: str,
         output_dir: str,
         options: dict | None = None,
+        profile_id: str | None = None,
+        profile_name: str | None = None,
     ) -> dict:
         task = {
             "id": str(uuid.uuid4()),
@@ -94,14 +102,16 @@ class HistoryStore:
             "options": options or {},
             "status": "queued",
             "created_at": self._now(),
+            "profile_id": profile_id,
+            "profile_name": profile_name,
         }
         with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO tasks (
                     id, filename, source_lang, target_lang, source_path, output_dir,
-                    options_json, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    options_json, status, created_at, profile_id, profile_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task["id"],
@@ -113,6 +123,8 @@ class HistoryStore:
                     json.dumps(task["options"]),
                     task["status"],
                     task["created_at"],
+                    task["profile_id"],
+                    task["profile_name"],
                 ),
             )
         return self.get_task(task["id"])

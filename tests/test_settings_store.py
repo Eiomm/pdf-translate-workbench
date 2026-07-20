@@ -33,3 +33,13 @@ def test_saved_key_can_be_removed():
     store.delete_api_key()
 
     assert store.public_settings()["has_api_key"] is False
+
+
+def test_profile_keys_use_an_account_unique_to_each_profile():
+    store = SettingsStore(FakeKeyring())
+
+    store.save_profile_api_key("profile-a", "sk-a")
+    store.save_profile_api_key("profile-b", "sk-b")
+
+    assert store.read_profile_api_key("profile-a") == "sk-a"
+    assert store.read_profile_api_key("profile-b") == "sk-b"

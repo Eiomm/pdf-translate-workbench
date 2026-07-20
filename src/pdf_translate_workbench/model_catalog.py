@@ -17,20 +17,36 @@ class ModelCatalog:
         self.client = client or httpx.Client(timeout=10.0)
         self.clock = clock
         self.ttl_seconds = ttl_seconds
-        self._cached_models: list[str] | None = None
-        self._cached_at = 0.0
+        self._cache: dict[str, tuple[list[str], float]] = {}
 
-    def list_models(self, api_key: str) -> list[str]:
-        if self._cached_models is not None and self.clock() - self._cached_at < self.ttl_seconds:
-            return self._cached_models
+    def list_models(self, profile_id: str, api_key: str | None = None, force: bool = False) -> list[str]:
+        if api_key is None:
+            api_key = profile_id
+            profile_id = "legacy-default"
+        cached = self._cache.get(profile_id)
+        if not force and cached is not None and self.clock() - cached[1] < self.ttl_seconds:
+            return cached[0]
         try:
-            response = self.client.get(MODELS_URL, headers={"Authorization": f"Bearer {api_key}"})
-            response.raise_for_status()
-            models = sorted(
-                {item["id"] for item in response.json().get("data", []) if item.get("id")}
-            )
+            models = self._fetch_models(api_key)
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
-            return [DEFAULT_MODEL]
-        self._cached_models = models or [DEFAULT_MODEL]
-        self._cached_at = self.clock()
-        return self._cached_models
+            return cached[0] if cached else [DEFAULT_MODEL]
+        result = models or [DEFAULT_MODEL]
+        self._cache[profile_id] = (result, self.clock())
+        return result
+
+    def refresh(self, profile_id: str, api_key: str) -> list[str]:
+        return self.list_models(profile_id, api_key, force=True)
+
+    def check_connection(self, profile_id: str, api_key: str) -> list[str]:
+        try:
+            models = self._fetch_models(api_key)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("无法连接 SiliconFlow，请检查 API Key 与网络。") from error
+        result = models or [DEFAULT_MODEL]
+        self._cache[profile_id] = (result, self.clock())
+        return result
+
+    def _fetch_models(self, api_key: str) -> list[str]:
+        response = self.client.get(MODELS_URL, headers={"Authorization": f"Bearer {api_key}"})
+        response.raise_for_status()
+        return sorted({item["id"] for item in response.json().get("data", []) if item.get("id")})

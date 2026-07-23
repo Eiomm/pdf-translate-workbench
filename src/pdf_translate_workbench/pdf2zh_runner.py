@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import inspect
 import os
 import re
 import signal
-from collections.abc import Awaitable, Callable
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,17 +97,25 @@ async def run_pdf2zh(
         start_new_session=True,
     )
     try:
-        output: list[str] = []
+        output: deque[str] = deque(maxlen=20)
+        last_progress: tuple[int, str] | None = None
         assert process.stdout is not None
-        async for line in process.stdout:
-            text = redact_secret(line.decode(errors="replace").rstrip(), api_key)
+        if on_progress:
+            callback_result = on_progress(1, "正在解析 PDF")
+            if inspect.isawaitable(callback_result):
+                await callback_result
+        async for record in _iter_output_records(process.stdout):
+            text = redact_secret(record.rstrip(), api_key)
+            if not text:
+                continue
             output.append(text)
             if on_output:
                 callback_result = on_output(text)
                 if inspect.isawaitable(callback_result):
                     await callback_result
             progress_update = parse_progress(text)
-            if progress_update and on_progress:
+            if progress_update and progress_update != last_progress and on_progress:
+                last_progress = progress_update
                 callback_result = on_progress(*progress_update)
                 if inspect.isawaitable(callback_result):
                     await callback_result
@@ -123,6 +133,21 @@ async def run_pdf2zh(
             except TimeoutError:
                 _stop_process_group(process.pid, signal.SIGKILL)
                 await process.wait()
+
+
+async def _iter_output_records(stream: asyncio.StreamReader) -> AsyncIterator[str]:
+    """Yield subprocess output split on both terminal refreshes and new lines."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = ""
+    while chunk := await stream.read(4096):
+        pending += decoder.decode(chunk)
+        records = re.split(r"[\r\n]+", pending)
+        pending = records.pop()
+        for record in records:
+            yield record
+    pending += decoder.decode(b"", final=True)
+    if pending:
+        yield pending
 
 
 def redact_secret(message: str, api_key: str) -> str:

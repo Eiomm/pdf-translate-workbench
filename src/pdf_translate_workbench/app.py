@@ -74,6 +74,10 @@ def create_app(
     async def home(request: Request):
         return templates.TemplateResponse(request, "index.html")
 
+    @app.get("/api/health")
+    async def health():
+        return {"service": "pdf-translate-workbench", "status": "ok"}
+
     @app.get("/api/settings")
     async def read_settings():
         active = profiles.active()

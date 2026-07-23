@@ -3,6 +3,7 @@ const $ = (selector) => document.querySelector(selector);
 let activeProfile = null;
 let selectedProfile = null;
 let hasActiveTasks = false;
+const LAST_MODEL_KEY = "pdf-translate-workbench:last-model";
 
 const feedback = (selector, text, kind = "") => {
   const node = $(selector);
@@ -150,6 +151,13 @@ async function loadModels(force = false) {
 
 $("#refresh-models").addEventListener("click", () => loadModels(true));
 
+const savedModel = localStorage.getItem(LAST_MODEL_KEY);
+if (savedModel?.trim()) $("#model-input").value = savedModel;
+$("#model-input").addEventListener("input", (event) => {
+  const model = event.target.value.trim();
+  if (model) localStorage.setItem(LAST_MODEL_KEY, model);
+});
+
 function taskCard(task) {
   const actions = `${task.status === "failed" ? `<button class="secondary" data-retry="${task.id}">重试</button>` : ""}${task.status === "completed" ? `<button class="secondary" data-open="${task.id}">打开目录</button>` : ""}<button class="danger" data-delete="${task.id}">删除</button>`;
   const progress = Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0)));
@@ -181,12 +189,14 @@ $("#file-input").addEventListener("change", (event) => {
 $("#translate-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   feedback("#submit-message", "正在创建任务…");
+  const selectedModel = $("#model-input").value.trim();
+  if (selectedModel) localStorage.setItem(LAST_MODEL_KEY, selectedModel);
   const formData = new FormData(event.target);
   const response = await fetch("/api/tasks", { method: "POST", body: formData });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) return feedback("#submit-message", data.detail || "创建任务失败", "error");
   feedback("#submit-message", "任务已创建。", "success");
-  event.target.reset();
+  $("#file-input").value = "";
   $("#file-name").textContent = "拖入 PDF，或点击选择文件";
   loadTasks();
 });

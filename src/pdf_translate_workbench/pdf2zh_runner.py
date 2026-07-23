@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import os
 import re
+import signal
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 SUPPORTED_LANGUAGES = {"auto", "en", "zh", "zh-TW", "ja", "ko", "fr", "de", "es", "ru", "it", "pt"}
 PAGE_RANGE = re.compile(r"^[0-9,\-\s]+$")
 PAGE_PROGRESS = re.compile(r"(?:\bpage\b|\bprogress\b|第)\s*[:#]?\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+TQDM_PROGRESS = re.compile(r"(\d{1,3})%\|.*?\|\s*(\d+)\s*/\s*(\d+)")
 
 
 class Pdf2zhError(RuntimeError):
@@ -54,8 +56,6 @@ def build_command(
     ]
     if pages and pages.strip():
         command.extend(["--pages", pages.strip()])
-    if prompt and prompt.strip():
-        command.extend(["--prompt", prompt.strip()])
     return command
 
 
@@ -85,48 +85,70 @@ async def run_pdf2zh(
 ) -> TranslationResult:
     output_dir.mkdir(parents=True, exist_ok=True)
     command = build_command(
-        executable, pdf, source_lang, target_lang, output_dir, model, pages, prompt, threads
+        executable, pdf, source_lang, target_lang, output_dir, model, pages, None, threads
     )
     process = await asyncio.create_subprocess_exec(
         *command,
         env=build_environment(api_key, model),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
     )
-    output: list[str] = []
-    assert process.stdout is not None
-    async for line in process.stdout:
-        text = redact_secret(line.decode(errors="replace").rstrip(), api_key)
-        output.append(text)
-        if on_output:
-            callback_result = on_output(text)
-            if inspect.isawaitable(callback_result):
-                await callback_result
-        progress_update = parse_progress(text)
-        if progress_update and on_progress:
-            callback_result = on_progress(*progress_update)
-            if inspect.isawaitable(callback_result):
-                await callback_result
+    try:
+        output: list[str] = []
+        assert process.stdout is not None
+        async for line in process.stdout:
+            text = redact_secret(line.decode(errors="replace").rstrip(), api_key)
+            output.append(text)
+            if on_output:
+                callback_result = on_output(text)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
+            progress_update = parse_progress(text)
+            if progress_update and on_progress:
+                callback_result = on_progress(*progress_update)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
 
-    return_code = await process.wait()
-    if return_code != 0:
-        summary = "\n".join(output[-20:]).strip() or f"pdf2zh exited with status {return_code}"
-        raise Pdf2zhError(redact_secret(summary, api_key))
-    return _find_outputs(output_dir, pdf)
+        return_code = await process.wait()
+        if return_code != 0:
+            summary = "\n".join(output[-20:]).strip() or f"pdf2zh exited with status {return_code}"
+            raise Pdf2zhError(redact_secret(summary, api_key))
+        return _find_outputs(output_dir, pdf)
+    finally:
+        if process.returncode is None:
+            _stop_process_group(process.pid, signal.SIGTERM)
+            try:
+                await asyncio.wait_for(process.wait(), timeout=5)
+            except TimeoutError:
+                _stop_process_group(process.pid, signal.SIGKILL)
+                await process.wait()
 
 
 def redact_secret(message: str, api_key: str) -> str:
     return message.replace(api_key, "[redacted]") if api_key else message
 
 
+def _stop_process_group(process_id: int, signal_code: signal.Signals) -> None:
+    try:
+        os.killpg(process_id, signal_code)
+    except ProcessLookupError:
+        pass
+
+
 def parse_progress(line: str) -> tuple[int, str] | None:
     match = PAGE_PROGRESS.search(line)
-    if not match:
-        return None
-    current, total = map(int, match.groups())
+    if match:
+        current, total = map(int, match.groups())
+        percent = max(1, min(99, round(current / total * 100)))
+    else:
+        tqdm_match = TQDM_PROGRESS.search(line)
+        if not tqdm_match:
+            return None
+        reported_percent, current, total = map(int, tqdm_match.groups())
+        percent = max(1, min(99, reported_percent))
     if total < 1 or current < 1 or current > total:
         return None
-    percent = max(1, min(99, round(current / total * 100)))
     return percent, f"正在翻译第 {current}/{total} 页"
 
 
@@ -140,7 +162,11 @@ def _validate_inputs(source_lang: str, target_lang: str, pages: str | None, thre
 
 
 def _find_outputs(output_dir: Path, pdf: Path) -> TranslationResult:
-    files = [path for path in output_dir.rglob("*.pdf") if path != pdf]
+    files = [
+        path
+        for path in output_dir.rglob("*.pdf")
+        if path != pdf and path.stem.startswith(pdf.stem)
+    ]
     mono_path = next((path for path in files if "mono" in path.stem.lower()), None)
     dual_path = next((path for path in files if "dual" in path.stem.lower()), None)
     return TranslationResult(mono_path=mono_path, dual_path=dual_path)

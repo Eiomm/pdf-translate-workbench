@@ -148,7 +148,8 @@ class TaskManager:
 
     @staticmethod
     def safe_error(error: Exception) -> str:
-        return str(error).strip() or error.__class__.__name__
+        lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+        return lines[-1] if lines else error.__class__.__name__
 
     def _set_progress(self, task_id: str):
         async def update(progress: int | None, message: str) -> None:

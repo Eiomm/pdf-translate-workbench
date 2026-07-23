@@ -1,44 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
 
-const TRANSLATION_STYLES = Object.freeze([
-  {
-    id: "academic-faithful",
-    name: "学术忠实型（推荐）",
-    description: "准确、严谨，适合论文、技术报告与正式引用。",
-    instruction: "使用准确、严谨、自然的简体中文学术文风。忠实传达原文，不添加、删减或推断内容。专业术语应前后一致；首次出现的关键术语保留英文或缩写。保留公式、变量、单位、图表编号、引用标记和参考文献格式。可调整语序以符合中文表达习惯，但不得改变逻辑关系、限定条件或结论强度。",
-  },
-  {
-    id: "academic-polished",
-    name: "学术润色型",
-    description: "保持原意，同时调整为自然、正式的中文学术表达。",
-    instruction: "使用自然、正式的简体中文学术文风。在不改变事实、数据、限定条件、逻辑关系和结论强度的前提下，优化语序和衔接。专业术语前后一致，保留公式、变量、单位、图表编号、引用标记和参考文献格式。不得添加原文未提供的解释、结论或评价。",
-  },
-  {
-    id: "technical-documentation",
-    name: "技术文档型",
-    description: "简洁直接，适合 API 文档、说明书和开发手册。",
-    instruction: "使用清晰、简洁、可执行的简体中文技术文档风格。优先使用短句和明确动词，保留命令、代码、参数名、文件名、接口名、版本号及单位。术语保持一致，不增加解释或省略限制条件。",
-  },
-  {
-    id: "natural-reading",
-    name: "自然流畅型",
-    description: "阅读体验优先，但不改变信息、语气或结论。",
-    instruction: "使用自然、流畅的简体中文表达。允许为中文可读性调整句式和段落衔接，但必须完整保留事实、数据、条件、态度和结论。专有名词、公式、变量、单位、图表编号和引用标记不得遗漏或改写。",
-  },
-  {
-    id: "strict-literal",
-    name: "严格直译型",
-    description: "尽量贴近原句结构，便于逐句核对。",
-    instruction: "尽可能贴近原文的句子结构、信息顺序和措辞强度进行翻译。不得增译、意译扩写或省略。保留术语、公式、变量、单位、图表编号、引用标记和参考文献格式；仅在中文语法无法成立时做最小调整。",
-  },
-  {
-    id: "custom-only",
-    name: "仅使用自定义要求",
-    description: "不附加内置风格指令，仅使用下方填写的要求。",
-    instruction: "",
-  },
-]);
-
 let activeProfile = null;
 let selectedProfile = null;
 let hasActiveTasks = false;
@@ -70,30 +31,8 @@ function activateSettingsTab(name) {
   $("#advanced-settings-panel").classList.toggle("hidden", name !== "advanced");
 }
 
-function selectedTranslationStyle(styleId) {
-  return TRANSLATION_STYLES.find((style) => style.id === styleId) || TRANSLATION_STYLES[0];
-}
-
-function composeTranslationPrompt(styleId, customRequirements) {
-  const preset = selectedTranslationStyle(styleId);
-  const custom = String(customRequirements || "").trim();
-  return [preset.instruction, custom && `附加要求：\n${custom}`].filter(Boolean).join("\n\n");
-}
-
-function renderTranslationStyles() {
-  const select = $("#translation-style");
-  select.replaceChildren(...TRANSLATION_STYLES.map((style) => new Option(style.name, style.id)));
-  updateStyleDescription();
-}
-
-function updateStyleDescription() {
-  const style = selectedTranslationStyle($("#translation-style").value);
-  $("#style-description").textContent = style.description;
-}
-
 document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
 document.querySelectorAll("[data-settings-tab]").forEach((tab) => tab.addEventListener("click", () => activateSettingsTab(tab.dataset.settingsTab)));
-$("#translation-style").addEventListener("change", updateStyleDescription);
 
 async function loadProfiles() {
   const data = await fetch("/api/profiles").then((response) => response.json());
@@ -243,19 +182,15 @@ $("#translate-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   feedback("#submit-message", "正在创建任务…");
   const formData = new FormData(event.target);
-  formData.set("prompt", composeTranslationPrompt(formData.get("translation_style"), formData.get("prompt")));
-  formData.delete("translation_style");
   const response = await fetch("/api/tasks", { method: "POST", body: formData });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) return feedback("#submit-message", data.detail || "创建任务失败", "error");
   feedback("#submit-message", "任务已创建。", "success");
   event.target.reset();
-  updateStyleDescription();
   $("#file-name").textContent = "拖入 PDF，或点击选择文件";
   loadTasks();
 });
 
-renderTranslationStyles();
 setInterval(() => { if (hasActiveTasks) loadTasks(); }, 2500);
 loadProfiles().then(loadModels);
 loadTasks();
